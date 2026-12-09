@@ -1,9 +1,10 @@
 name: Deploy Client
 
 on:
-  push:
-    branches:
-      - main
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
 
   workflow_dispatch:
     inputs:
@@ -12,63 +13,63 @@ on:
         type: boolean
         default: true
 
+concurrency:
+  group: deploy-client
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
 jobs:
   deploy:
     name: Deploy
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
     env:
-      DIST_NAME: ${{ vars.DIST_NAME }}
       S3_BUCKET: ${{ vars.S3_BUCKET }}
-      DEPLOY_DIR: 'client/public'
-      ENTRY: 'client/src/App.tsx'
-
+      DISTRIBUTION_ID: ${{ vars.DISTRIBUTION_ID }}
+      DEPLOY_DIR: client/public
     steps:
-    - name: Checkout Repository
-      uses: actions/checkout@v6
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
-    - name: Build
-      run: |
-        set -x
-        npm i
-        sed -i "1i console.log('Updated:', '$(TZ=PST8PDT date)')" ${ENTRY}
-        npm run build:prod
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
 
-    - name: Configure AWS
-      uses: aws-actions/configure-aws-credentials@v6
-      with:
-        aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-        aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-        aws-region: us-east-2
+      - name: Install
+        run: npm ci
 
-    - name: Sync to S3
-      id: sync
-      run: |
-        aws s3 sync ${DEPLOY_DIR} s3://${S3_BUCKET} --delete
+      - name: Build
+        run: npm run build:prod
 
-    - name: Invalidate CloudFront
-      id: invalidate
-      if: ${{ github.event_name == 'push' || inputs.invalidate == true }}
-      run: |
-        dist_id="$(aws cloudfront list-distributions \
-          --query "DistributionList.Items[?Comment=='${DIST_NAME}'].Id" \
-          --output text)"
+      - name: Configure AWS
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: us-east-1
 
-        if [ -z "$dist_id" ]; then
-          echo "No distribution found with comment: ${DIST_NAME}"
-          exit 1
-        fi
+      - name: Sync to S3
+        run: |
+          set -euo pipefail
+          aws s3 sync "${DEPLOY_DIR}" "s3://${S3_BUCKET}" --delete
 
-        echo "Invalidating ${dist_id} for ${DIST_NAME}"
+      - name: Invalidate CloudFront
+        if: github.event_name == 'workflow_run' || inputs.invalidate == true
+        run: |
+          set -euo pipefail
           invalidation_id="$(aws cloudfront create-invalidation \
-            --distribution-id "$dist_id" \
+            --distribution-id "${DISTRIBUTION_ID}" \
             --paths "/*" \
             --query "Invalidation.Id" \
             --output text)"
-
-        echo "Invalidation started: ${invalidation_id}"
-
-        aws cloudfront wait invalidation-completed \
-          --distribution-id "$dist_id" \
-          --id "$invalidation_id"
-
-        echo "Invalidation completed"
+          echo "Invalidation started: ${invalidation_id}"
+          aws cloudfront wait invalidation-completed \
+            --distribution-id "${DISTRIBUTION_ID}" \
+            --id "${invalidation_id}"
+          echo "Invalidation completed"

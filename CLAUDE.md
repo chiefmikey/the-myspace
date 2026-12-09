@@ -57,4 +57,8 @@ Wolfe telemetry standard v1: loader tag in `client/public/index.html`; custom ev
 
 ## Testing
 
-No tests configured.
+No tests configured. The CI workflow's `build` job (`npm ci` + `npm run build:prod` + output check) is the only check, and it is the required status check on main.
+
+## Deploy
+
+The `Deploy Client` workflow runs only after CI succeeds on a push to main (or by hand via `workflow_dispatch`). It builds, syncs `client/public` to the S3 bucket and invalidates CloudFront. AWS login is keyless via GitHub OIDC (role in repo var `AWS_ROLE_ARN`); there are no AWS key secrets.

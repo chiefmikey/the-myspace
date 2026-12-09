@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Build
+        run: npm run build:prod
+
+      - name: Check build output
+        run: |
+          set -euo pipefail
+          for f in client/public/index.html; do
+            test -s "$f" || { echo "missing or empty: $f"; exit 1; }
+          done
+          bundles="$(find client/public -maxdepth 3 -name '*.js' -size +0 | wc -l)"
+          if [ "$bundles" -lt 1 ]; then
+            echo "no JS bundle found in client/public"
+            exit 1
+          fi
+          echo "build output ok: index.html and ${bundles} JS file(s)"
